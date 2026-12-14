@@ -107,12 +107,15 @@ command = "/path/to/mackerel-plugin-tidb-process-list -host=127.0.0.1 -port=4000
 
 ## 注意事項
 
+- TiDB 8.5 の型定義に合わせ、`MEM`・`DISK`・`ROWS_AFFECTED` は NULL を許容する `uint64`、`AVG_LATENCY`・`MAX_LATENCY`・`EXEC_COUNT` は `uint64` として取得します。`TIME` は符号付き整数、`TIDB_CPU`・`TIKV_CPU` は符号付き `int64` として取得します。
+- メトリクスは `float64` で集計・出力するため、`2^53` を超える整数では丸めが発生する場合があります。`ROWS_AFFECTED` の最大値を特殊値として除外する処理は行いません。
 - `TIDB_CPU` および `TIKV_CPU` カラムは、[Top SQL](https://docs.pingcap.com/tidb/stable/top-sql) 機能が有効な場合のみ意味のある値となります。有効でない場合は `0` となります。
 - `CLUSTER_PROCESSLIST` はクラスター内の全 TiDB ノードを問い合わせ、プロセス状態を統一的なビューで提供します。
 - `CLUSTER_STATEMENTS_SUMMARY` は SQL ダイジェストごとに集計された統計情報です。`tidb_stmt_summary_max_sql_length` などのシステム変数で設定内容を調整できます。
 
 ## 参考資料
 
+- [TiDB v8.5.0 のカラム型定義](https://github.com/pingcap/tidb/blob/v8.5.0/pkg/infoschema/tables.go)
 - [TiDB ドキュメント - PROCESSLIST (CLUSTER_PROCESSLIST)](https://docs.pingcap.com/ja/tidb/stable/information-schema-processlist/#cluster_processlist)
 - [TiDB ドキュメント - STATEMENTS_SUMMARY](https://docs.pingcap.com/tidb/stable/information-schema-statements-summary/)
 - [Top SQL 機能](https://docs.pingcap.com/tidb/stable/top-sql)

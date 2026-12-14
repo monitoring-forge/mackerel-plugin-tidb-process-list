@@ -141,11 +141,11 @@ type processRow struct {
 	Command      string
 	State        *string
 	Time         int
-	Mem          *int64
-	Disk         *int64
+	Mem          *uint64
+	Disk         *uint64
 	TiDBCPU      *int64
 	TiKVCPU      *int64
-	RowsAffected *int64
+	RowsAffected *uint64
 }
 
 func (p *TiDBProcessListPlugin) fetchClusterProcesslist(db *sql.DB) (map[string]float64, error) {
@@ -185,9 +185,9 @@ func (p *TiDBProcessListPlugin) fetchClusterProcesslist(db *sql.DB) (map[string]
 }
 
 type stmtSummaryAccumulator struct {
-	weightedSum    int64
-	totalExecCount int64
-	maxLatency     int64
+	weightedSum    float64
+	totalExecCount float64
+	maxLatency     uint64
 }
 
 func (p *TiDBProcessListPlugin) fetchStatementsSummary(db *sql.DB, stat map[string]float64) error {
@@ -206,16 +206,16 @@ func (p *TiDBProcessListPlugin) fetchStatementsSummary(db *sql.DB, stat map[stri
 
 	for rows.Next() {
 		var stmtType string
-		var avgLatency int64
-		var rowMaxLatency int64
-		var execCount int64
+		var avgLatency uint64
+		var rowMaxLatency uint64
+		var execCount uint64
 		if err := rows.Scan(&stmtType, &avgLatency, &rowMaxLatency, &execCount); err != nil {
 			return fmt.Errorf("scan row: %w", err)
 		}
 		group := stmtTypeToGroup(stmtType)
 		acc := groups[group]
-		acc.weightedSum += avgLatency * execCount
-		acc.totalExecCount += execCount
+		acc.weightedSum += float64(avgLatency) * float64(execCount)
+		acc.totalExecCount += float64(execCount)
 		if rowMaxLatency > acc.maxLatency {
 			acc.maxLatency = rowMaxLatency
 		}
@@ -231,12 +231,12 @@ func (p *TiDBProcessListPlugin) fetchStatementsSummary(db *sql.DB, stat map[stri
 		maxKey := "MaxLatency_" + g
 		countKey := "ExecCount_" + g
 		if acc.totalExecCount > 0 {
-			stat[avgKey] = float64(acc.weightedSum) / float64(acc.totalExecCount)
+			stat[avgKey] = acc.weightedSum / acc.totalExecCount
 		} else {
 			stat[avgKey] = 0
 		}
 		stat[maxKey] = float64(acc.maxLatency)
-		stat[countKey] = float64(acc.totalExecCount)
+		stat[countKey] = acc.totalExecCount
 	}
 
 	return nil

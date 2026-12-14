@@ -1,10 +1,21 @@
 package tidbprocesslist
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"io"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func ptrUint64(v uint64) *uint64 {
+	return &v
+}
 
 func ptrInt64(v int64) *int64 {
 	return &v
@@ -104,11 +115,11 @@ func TestAggregateRow(t *testing.T) {
 		Command:      "Query",
 		State:        ptrString("autocommit"),
 		Time:         5,
-		Mem:          ptrInt64(1024),
-		Disk:         ptrInt64(256),
+		Mem:          ptrUint64(1024),
+		Disk:         ptrUint64(256),
 		TiDBCPU:      ptrInt64(100),
 		TiKVCPU:      ptrInt64(200),
-		RowsAffected: ptrInt64(10),
+		RowsAffected: ptrUint64(10),
 	}, stat)
 
 	assert.EqualValues(t, 1, stat["State_autocommit"])
@@ -126,10 +137,10 @@ func TestAggregateRowMultiple(t *testing.T) {
 	stat := p.newStat()
 
 	rows := []processRow{
-		{Command: "Query", State: ptrString("autocommit"), Time: 0, Mem: ptrInt64(100)},
-		{Command: "Sleep", State: ptrString("in transaction"), Time: 5, Mem: ptrInt64(200)},
-		{Command: "Query", State: ptrString("unknown"), Time: 15, Mem: ptrInt64(300)},
-		{Command: "Execute", State: nil, Time: 120, Mem: ptrInt64(400)},
+		{Command: "Query", State: ptrString("autocommit"), Time: 0, Mem: ptrUint64(100)},
+		{Command: "Sleep", State: ptrString("in transaction"), Time: 5, Mem: ptrUint64(200)},
+		{Command: "Query", State: ptrString("unknown"), Time: 15, Mem: ptrUint64(300)},
+		{Command: "Execute", State: nil, Time: 120, Mem: ptrUint64(400)},
 	}
 
 	for _, r := range rows {
@@ -175,6 +186,109 @@ func TestAggregateRowNullPointers(t *testing.T) {
 	assert.EqualValues(t, 0, stat["TotalRowsAffected"])
 }
 
+func TestFetchClusterProcesslistNumericTypes(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		value driver.Value
+		want  float64
+	}{
+		{name: "null", value: nil, want: 0},
+		{name: "zero", value: int64(0), want: 0},
+		{name: "max int64", value: int64(math.MaxInt64), want: float64(math.MaxInt64)},
+		{name: "above max int64", value: uint64(1) << 63, want: float64(uint64(1) << 63)},
+		{name: "max uint64", value: uint64(math.MaxUint64), want: float64(math.MaxUint64)},
+		{name: "max uint64 text", value: []byte("18446744073709551615"), want: float64(math.MaxUint64)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newQueryTestDB(t,
+				[]string{"INSTANCE", "COMMAND", "STATE", "TIME", "MEM", "DISK", "TIDB_CPU", "TIKV_CPU", "ROWS_AFFECTED"},
+				[][]driver.Value{
+					{"tidb:10080", "Query", "autocommit", int64(math.MaxInt32), tt.value, tt.value,
+						int64(math.MaxInt64), int64(-1), tt.value},
+					{"tidb:10080", "Sleep", nil, int64(0), nil, nil, nil, nil, nil},
+				},
+			)
+
+			p := &TiDBProcessListPlugin{}
+			stat, err := p.fetchClusterProcesslist(db)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, stat["TotalRowsAffected"])
+			assert.Equal(t, tt.want, stat["TotalMem"])
+			assert.Equal(t, tt.want, stat["TotalDisk"])
+			assert.Equal(t, float64(math.MaxInt64), stat["TotalTiDBCPU"])
+			assert.Equal(t, float64(-1), stat["TotalTiKVCPU"])
+			assert.EqualValues(t, 1, stat["Command_Query"])
+			assert.EqualValues(t, 1, stat["Command_Sleep"])
+			assert.EqualValues(t, 1, stat["State_autocommit"])
+			assert.EqualValues(t, 1, stat["State_other"])
+			assert.EqualValues(t, 1, stat["Time_over_60s"])
+			assert.EqualValues(t, 1, stat["Time_0_1s"])
+		})
+	}
+}
+
+func TestFetchStatementsSummaryNumericTypes(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		rows  [][]driver.Value
+		avg   float64
+		max   float64
+		count float64
+	}{
+		{
+			name: "weighted average across statement types",
+			rows: [][]driver.Value{
+				{"Select", int64(100), int64(200), int64(10)},
+				{"PointGet", int64(200), int64(300), int64(5)},
+			},
+			avg: 2000.0 / 15, max: 300, count: 15,
+		},
+		{
+			name: "product exceeds uint64",
+			rows: [][]driver.Value{
+				{"Select", int64(1_000_000_000_000), int64(2_000_000_000_000), int64(100_000_000)},
+			},
+			avg: 1_000_000_000_000, max: 2_000_000_000_000, count: 100_000_000,
+		},
+		{
+			name: "max uint64 and execution count sum exceeds uint64",
+			rows: [][]driver.Value{
+				{"Select", uint64(math.MaxUint64), uint64(math.MaxUint64), uint64(math.MaxUint64)},
+				{"PointGet", uint64(math.MaxUint64), uint64(math.MaxUint64), uint64(math.MaxUint64)},
+			},
+			avg: float64(math.MaxUint64), max: float64(math.MaxUint64), count: 2 * float64(math.MaxUint64),
+		},
+		{
+			name: "max uint64 text",
+			rows: [][]driver.Value{
+				{"Select", []byte("18446744073709551615"), []byte("18446744073709551615"), []byte("18446744073709551615")},
+			},
+			avg: float64(math.MaxUint64), max: float64(math.MaxUint64), count: float64(math.MaxUint64),
+		},
+		{
+			name: "zero executions",
+			rows: [][]driver.Value{
+				{"Select", int64(0), int64(0), int64(0)},
+			},
+		},
+		{name: "empty summary"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newQueryTestDB(t, []string{"STMT_TYPE", "AVG_LATENCY", "MAX_LATENCY", "EXEC_COUNT"}, tt.rows)
+			p := &TiDBProcessListPlugin{}
+			stat := p.newStat()
+
+			require.NoError(t, p.fetchStatementsSummary(db, stat))
+			assert.Equal(t, tt.avg, stat["AvgLatency_Select"])
+			assert.Equal(t, tt.max, stat["MaxLatency_Select"])
+			assert.Equal(t, tt.count, stat["ExecCount_Select"])
+			assert.EqualValues(t, 0, stat["AvgLatency_Insert"])
+			assert.EqualValues(t, 0, stat["MaxLatency_Insert"])
+			assert.EqualValues(t, 0, stat["ExecCount_Insert"])
+		})
+	}
+}
+
 func TestStmtTypeToGroup(t *testing.T) {
 	assert.Equal(t, "Select", stmtTypeToGroup("Select"))
 	assert.Equal(t, "Select", stmtTypeToGroup("PointGet"))
@@ -200,9 +314,9 @@ func TestAccumulateStmtSummaryByGroup(t *testing.T) {
 	// Simulate accumulating rows for different stmt types
 	rows := []struct {
 		stmtType string
-		avg      int64
-		max      int64
-		count    int64
+		avg      uint64
+		max      uint64
+		count    uint64
 	}{
 		{"Select", 100, 200, 10},
 		{"Select", 200, 150, 5},
@@ -217,8 +331,8 @@ func TestAccumulateStmtSummaryByGroup(t *testing.T) {
 	for _, r := range rows {
 		group := stmtTypeToGroup(r.stmtType)
 		acc := groups[group]
-		acc.weightedSum += r.avg * r.count
-		acc.totalExecCount += r.count
+		acc.weightedSum += float64(r.avg) * float64(r.count)
+		acc.totalExecCount += float64(r.count)
 		if r.max > acc.maxLatency {
 			acc.maxLatency = r.max
 		}
@@ -282,4 +396,62 @@ func TestMetricKeyPrefixDefault(t *testing.T) {
 func TestMetricKeyPrefixCustom(t *testing.T) {
 	p := &TiDBProcessListPlugin{prefix: "custom"}
 	assert.Equal(t, "custom", p.MetricKeyPrefix())
+}
+
+type queryTestDriver struct {
+	columns []string
+	values  [][]driver.Value
+}
+
+func newQueryTestDB(t *testing.T, columns []string, values [][]driver.Value) *sql.DB {
+	t.Helper()
+	db := sql.OpenDB(&queryTestDriver{columns: columns, values: values})
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	return db
+}
+
+func (d *queryTestDriver) Open(string) (driver.Conn, error) {
+	return &queryTestConn{data: d}, nil
+}
+
+func (d *queryTestDriver) Connect(context.Context) (driver.Conn, error) {
+	return d.Open("")
+}
+
+func (d *queryTestDriver) Driver() driver.Driver { return d }
+
+type queryTestConn struct {
+	data *queryTestDriver
+}
+
+func (c *queryTestConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("prepare is not supported")
+}
+
+func (c *queryTestConn) Close() error { return nil }
+
+func (c *queryTestConn) Begin() (driver.Tx, error) {
+	return nil, errors.New("transactions are not supported")
+}
+
+func (c *queryTestConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return &queryTestRows{data: c.data}, nil
+}
+
+type queryTestRows struct {
+	data *queryTestDriver
+	next int
+}
+
+func (r *queryTestRows) Columns() []string { return r.data.columns }
+
+func (r *queryTestRows) Close() error { return nil }
+
+func (r *queryTestRows) Next(dest []driver.Value) error {
+	if r.next == len(r.data.values) {
+		return io.EOF
+	}
+	copy(dest, r.data.values[r.next])
+	r.next++
+	return nil
 }
