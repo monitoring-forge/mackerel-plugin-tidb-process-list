@@ -117,3 +117,13 @@ command = "/path/to/mackerel-plugin-tidb-process-list -host=127.0.0.1 -port=4000
 - [TiDB ドキュメント - STATEMENTS_SUMMARY](https://docs.pingcap.com/tidb/stable/information-schema-statements-summary/)
 - [Top SQL 機能](https://docs.pingcap.com/tidb/stable/top-sql)
 - [Mackerel mackerel-plugin-mysql ドキュメント](https://mackerel.io/ja/docs/entry/plugins/mackerel-plugin-mysql)
+
+## Verify release archives
+
+Verify the build provenance of a downloaded release archive with the GitHub CLI:
+
+```sh
+gh attestation verify mackerel-plugin-tidb-process-list_linux_amd64.zip --repo monitoring-forge/mackerel-plugin-tidb-process-list
+```
+
+Use the downloaded archive name for other platforms. Attestations are available for releases published after this workflow was introduced.
