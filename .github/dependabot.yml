@@ -1,0 +1,54 @@
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "ci:"
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "the-pr-agent/pr-agent"
+      - dependency-name: "actions/github-script"
+    groups:
+      tagpr:
+        patterns:
+          - "Songmu/tagpr"
+      dependencies:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "Songmu/tagpr"
+    open-pull-requests-limit: 20
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    allow:
+      - dependency-type: "all"
+    commit-message:
+      prefix: "go:"
+    groups:
+      golang-x:
+        patterns:
+          - "golang.org/x/sync"
+          - "golang.org/x/sys"
+          - "golang.org/x/term"
+          - "golang.org/x/text"
+          - "golang.org/x/time"
+        update-types: ["minor", "patch"]
+      dependencies:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "golang.org/x/sync"
+          - "golang.org/x/sys"
+          - "golang.org/x/term"
+          - "golang.org/x/text"
+          - "golang.org/x/time"
+    open-pull-requests-limit: 20
